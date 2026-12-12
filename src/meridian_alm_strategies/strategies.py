@@ -2,13 +2,21 @@
 """Baseline, auditable strategies for Meridian ALM."""
 
 import math
+import calendar
+from datetime import date, timedelta
 
 from .models import (
+    BookingStatus,
+    BusinessCalendar,
     BehavioralParameters,
     BookPosition,
     PositionScore,
+    RepoCashflow,
+    RepoRolloverFrequency,
+    RepoTradeTerms,
     StrategyContext,
     TradableType,
+    benchmark_rate_pct,
 )
 
 
@@ -52,7 +60,7 @@ class BaselineBehavioralStrategy:
 
         return PositionScore(
             ftp_rate_pct=self.matched_maturity_ftp(
-                context.market_rate_pct,
+                benchmark_rate_pct(position.benchmark_index, context),
                 position.maturity_years,
                 parameters.ftp_liquidity_spread_bps,
             )
@@ -130,4 +138,107 @@ class BachelierCapFloorPricer:
             * discount_factor
         )
         return PositionScore(option_value=option_value)
+
+
+class RepoCashflowProjector:
+    """Project repo or reverse-repo rolls against the referenced benchmark."""
+
+    def project(
+        self,
+        position: BookPosition,
+        terms: RepoTradeTerms,
+        context: StrategyContext,
+        spread_bps: float,
+        include_shadow: bool = False,
+        business_calendars: dict[str, BusinessCalendar] | None = None,
+    ) -> list[RepoCashflow]:
+        if position.tradable_type not in (TradableType.REPO, TradableType.REVERSE_REPO):
+            raise ValueError("RepoCashflowProjector requires a repo or reverse repo")
+        if terms.maturity_date <= terms.start_date:
+            raise ValueError("maturity_date must be after start_date")
+        if not math.isfinite(position.notional) or position.notional < 0:
+            raise ValueError("notional must be finite and non-negative")
+        if not math.isfinite(spread_bps):
+            raise ValueError("spread_bps must be finite")
+        if not 0.0 <= terms.haircut_pct < 100.0:
+            raise ValueError("haircut_pct must be in [0, 100)")
+        if terms.booking_status is BookingStatus.SHADOW and not include_shadow:
+            return []
+
+        calendar = None
+        if terms.business_calendar_id:
+            calendar = (business_calendars or {}).get(terms.business_calendar_id)
+            if calendar is None:
+                raise ValueError(
+                    f"No business calendar provided for {terms.business_calendar_id}"
+                )
+        raw_start = terms.start_date
+        raw_maturity = terms.maturity_date
+        start = calendar.adjust(raw_start, terms.business_day_convention) if calendar else raw_start
+        maturity = (
+            calendar.adjust(raw_maturity, terms.business_day_convention)
+            if calendar
+            else raw_maturity
+        )
+        if maturity <= start:
+            raise ValueError("business-day adjustment makes repo maturity non-positive")
+
+        annual_rate = benchmark_rate_pct(position.benchmark_index, context) + spread_bps / 100.0
+        flows: list[RepoCashflow] = []
+        period_start = start
+        schedule_date = start
+
+        while period_start < maturity:
+            rolled_date = self._next_roll_date(schedule_date, terms)
+            schedule_date = rolled_date
+            if rolled_date >= raw_maturity:
+                adjusted_roll = maturity
+            elif calendar:
+                adjusted_roll = calendar.adjust(
+                    rolled_date, terms.business_day_convention
+                )
+            else:
+                adjusted_roll = rolled_date
+            period_end = min(adjusted_roll, maturity)
+            if period_end <= period_start and period_end < maturity:
+                continue
+            if period_start >= maturity:
+                break
+            days = (period_end - period_start).days
+            final = period_end == maturity
+            flows.append(
+                RepoCashflow(
+                    period_start=period_start,
+                    period_end=period_end,
+                    interest_amount=position.notional * annual_rate / 100.0 * days / 360.0,
+                    principal_amount=position.notional if final else 0.0,
+                    collateral_market_value=position.notional / (1.0 - terms.haircut_pct / 100.0),
+                    rollover=not final,
+                    booking_status=terms.booking_status,
+                )
+            )
+            period_start = period_end
+
+        return flows
+
+    @staticmethod
+    def _next_roll_date(current: date, terms: RepoTradeTerms) -> date:
+        if terms.rollover_frequency is RepoRolloverFrequency.NONE:
+            return terms.maturity_date
+        if terms.rollover_frequency is RepoRolloverFrequency.OVERNIGHT:
+            return current + timedelta(days=1)
+        if terms.rollover_frequency is RepoRolloverFrequency.WEEKLY:
+            return current + timedelta(days=7)
+        if terms.rollover_frequency is RepoRolloverFrequency.CUSTOM:
+            if terms.rollover_period_days <= 0:
+                raise ValueError("custom rollover_period_days must be positive")
+            return current + timedelta(days=terms.rollover_period_days)
+        if terms.rollover_frequency is RepoRolloverFrequency.MONTH_END:
+            current_month_end = calendar.monthrange(current.year, current.month)[1]
+            if current.day < current_month_end:
+                return date(current.year, current.month, current_month_end)
+            year = current.year + (current.month == 12)
+            month = 1 if current.month == 12 else current.month + 1
+            return date(year, month, calendar.monthrange(year, month)[1])
+        raise ValueError(f"Unsupported rollover frequency: {terms.rollover_frequency}")
 
