@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Contract-compatible data structures for strategy consumers."""
 
 from dataclasses import dataclass

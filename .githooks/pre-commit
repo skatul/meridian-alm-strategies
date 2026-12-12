@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+set -euo pipefail
+
+branch=$(git symbolic-ref --quiet --short HEAD || echo "DETACHED")
+if [ "$branch" = "main" ] || [ "$branch" = "master" ]; then
+  echo "ERROR: Direct commits to '$branch' are blocked."
+  echo "Create a topic branch and open a Pull Request."
+  exit 1
+fi
+
+echo "[pre-commit] Checking Apache-2.0 SPDX headers..."
+while IFS= read -r file; do
+  [ -n "$file" ] || continue
+  if ! head -n 5 "$file" | grep -q "SPDX-License-Identifier: Apache-2.0"; then
+    echo "ERROR: $file is missing 'SPDX-License-Identifier: Apache-2.0'"
+    exit 1
+  fi
+done < <(git diff --cached --name-only --diff-filter=ACM | grep -E '\.(py|sh)$' || true)
+
+echo "[pre-commit] Running Python tests..."
+PYTHONPATH=src python3 -m unittest discover -s tests -v
+
+echo "[pre-commit] Checking Python compilation..."
+python3 -m compileall -q src tests
+

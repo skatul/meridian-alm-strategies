@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Open-core quantitative strategies for Meridian ALM."""
 
 from .models import (

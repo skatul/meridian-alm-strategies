@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+set -euo pipefail
+
+while IFS=' ' read -r _local_ref _local_sha remote_ref _remote_sha; do
+  if [ "$remote_ref" = "refs/heads/main" ] || [ "$remote_ref" = "refs/heads/master" ]; then
+    echo "ERROR: Direct pushes to '$remote_ref' are blocked."
+    echo "Push to a feature branch and merge via Pull Request."
+    exit 1
+  fi
+done
+
+echo "[pre-push] Running tests..."
+PYTHONPATH=src python3 -m unittest discover -s tests -v
+
+echo "[pre-push] Building package..."
+if python3 -c 'import build' >/dev/null 2>&1; then
+  python3 -m build
+else
+  echo "[pre-push] python-build not installed locally (enforced in GitHub CI)."
+fi
+
