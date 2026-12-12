@@ -21,6 +21,17 @@ python3 -m compileall -q src tests
 
 The Bachelier implementation is a baseline for testing and demonstration only. Production exotic pricing requires an independently validated model, calibration provenance, and appropriate model-risk controls.
 
+## Contributing
+
+Install the repository hooks before making changes:
+
+```bash
+./scripts/install-hooks.sh
+git switch -c feat/my-change
+```
+
+Direct commits and pushes to `main` are blocked locally and through the branch ruleset. Use Conventional Commit messages and sign commits with `git commit -s`.
+
 ## License
 
 Apache License 2.0.
